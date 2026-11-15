@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#081421"><title>ECG Studio | ADS1293</title>
+<link rel="stylesheet" href="/style.css">
+</head>
+<body>
+<div class="app">
+  <header class="topbar">
+    <div class="identity"><div class="logo" aria-hidden="true"><svg viewBox="0 0 48 48"><path d="M3 25h10l5-11 8 24 5-13h14"/></svg></div><div><div class="name">ECG<span>Studio</span></div><div class="subname">ADS1293 · ESP32-S3</div></div></div>
+    <div class="top-actions"><div class="connection" id="conn"><span class="dot"></span><span id="connText">Đang kết nối</span></div><span class="ip">192.168.4.1</span></div>
+  </header>
+  <main>
+    <section class="page-head"><div><div class="eyebrow">LIVE MONITORING <span class="eyebrow-dot"></span> CHANNEL 01</div><h1>Giám sát tín hiệu ECG</h1><p>Theo dõi dữ liệu ADS1293 qua Wi-Fi thời gian thực</p></div><div class="record-wrap"><span id="recordLight" class="record-light"></span><span id="recordLabel">Chưa ghi dữ liệu</span></div></section>
+    <section class="stats" aria-label="Trạng thái"><article class="metric"><div class="metric-label">Tần số lấy mẫu <span>FS</span></div><div class="metric-value"><span id="fsValue">—</span><small>Hz</small></div><div class="metric-footer">Theo gói WebSocket</div></article><article class="metric"><div class="metric-label">Mẫu đã nhận <span>RX</span></div><div class="metric-value" id="receivedValue">0</div><div class="metric-footer">Trong phiên mở trang</div></article><article class="metric"><div class="metric-label">Biên độ đỉnh-đỉnh <span>P-P</span></div><div class="metric-value"><span id="ppValue">—</span><small>norm.</small></div><div class="metric-footer">Cửa sổ đang hiển thị</div></article><article class="metric"><div class="metric-label">Thời gian ghi <span>REC</span></div><div class="metric-value" id="durationValue">00:00</div><div class="metric-footer" id="recordCount">0 mẫu đã ghi</div></article></section>
+    <div class="workspace">
+      <section class="signal-panel panel">
+        <div class="panel-header"><div><div class="eyebrow">WAVEFORM</div><h2>Dạng sóng ECG <span class="tag">CH1 · IN2 − IN1</span></h2></div><div class="chip"><span class="pulse"></span><span id="streamState">Chờ dữ liệu</span></div></div>
+        <div class="toolbar"><div class="segmented" role="group" aria-label="Kiểu tín hiệu"><button id="showFiltered" class="selected" type="button">Đã lọc</button><button id="showRaw" type="button">Tín hiệu gốc</button></div><div class="toolbar-right"><label for="windowSec">Cửa sổ</label><select id="windowSec"><option value="3">3 giây</option><option value="5" selected>5 giây</option><option value="10">10 giây</option></select><label class="check"><input type="checkbox" id="autoScale" checked>Tự co Y</label></div></div>
+        <div class="plot-outer"><canvas id="ecgCanvas" role="img" aria-label="Đồ thị ECG thời gian thực"></canvas><div class="plot-corner">ADC normalized <span>·</span> relative scale</div><div id="plotEmpty" class="plot-empty"><div class="empty-symbol">⌁</div><strong>Đang chờ mẫu ECG</strong><span>Kết nối Wi-Fi ESP32S3_ECG để nhận dữ liệu</span></div></div>
+        <div class="plot-footer"><span><span class="legend-circle"></span><span id="signalLabel">ECG đã lọc</span></span><span id="windowLabel">Cửa sổ 5 giây</span><span id="lastPacket">Chưa nhận gói nào</span></div>
+      </section>
+      <aside class="sidebar">
+        <section class="panel filter-panel"><div class="panel-header compact"><div><div class="eyebrow">SIGNAL PROCESSING</div><h2>Bộ lọc số</h2></div><label class="switch" title="Bật/tắt tất cả bộ lọc"><input type="checkbox" id="filterEnable" checked><span></span></label></div><p class="section-desc">Lọc ở trình duyệt; dữ liệu ADC gốc từ ADS1293 không bị thay đổi.</p>
+          <div class="field"><div class="field-top"><label for="hpValue">High-pass</label><span>Loại DC drift</span></div><select id="hpValue"><option value="0">Tắt</option><option value="0.05">0.05 Hz</option><option value="0.5" selected>0.5 Hz</option><option value="1">1 Hz</option></select></div>
+          <div class="field"><div class="field-top"><label for="lpValue">Low-pass</label><span>Giảm nhiễu cao tần</span></div><select id="lpValue"><option value="0">Tắt</option><option value="25">25 Hz</option><option value="40" selected>40 Hz</option><option value="60">60 Hz</option><option value="100">100 Hz</option></select></div>
+          <div class="field"><div class="field-top"><label for="notchValue">Notch</label><span>Nhiễu điện lưới</span></div><select id="notchValue"><option value="0">Tắt</option><option value="50" selected>50 Hz</option><option value="60">60 Hz</option></select></div>
+          <div class="filter-note"><span>ⓘ</span> Bộ lọc IIR biquad. Thay đổi cấu hình sẽ xử lý lại cửa sổ hiển thị; dữ liệu CSV đã ghi trước đó vẫn giữ kết quả tại thời điểm ghi.</div>
+        </section>
+        <section class="panel record-panel"><div class="panel-header compact"><div><div class="eyebrow">DATA CAPTURE</div><h2>Ghi & xuất dữ liệu</h2></div><div class="rec-indicator" id="recStatus">IDLE</div></div><p class="section-desc">Ghi các mẫu nhận qua WebSocket vào bộ nhớ trình duyệt và xuất CSV.</p><div class="record-buttons"><button id="recordBtn" class="primary" type="button"><span class="rec-dot"></span> Bắt đầu ghi</button><button id="exportBtn" class="secondary" type="button" disabled><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3v12m-5-5 5 5 5-5M4 17v4h16v-4"/></svg> Xuất .csv</button></div><div class="capture-details"><div><span>Dữ liệu</span><strong>Raw + Filtered</strong></div><div><span>Mốc thời gian</span><strong>t = sample / fs</strong></div><div><span>Giới hạn ghi</span><strong>100.000 mẫu</strong></div></div><button id="clearBtn" class="text-button" type="button" disabled>Xóa bản ghi hiện tại</button></section>
+      </aside>
+    </div>
+    <footer><div>ECG Studio · ESP32-S3 / ADS1293</div><div>Chỉ phục vụ thử nghiệm kỹ thuật · Không sử dụng để chẩn đoán y tế</div></footer>
+  </main>
+</div>
+<script src="/app.js"></script>
+</body></html>

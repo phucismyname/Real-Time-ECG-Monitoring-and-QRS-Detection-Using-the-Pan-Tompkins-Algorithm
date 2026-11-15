@@ -1,0 +1,14 @@
+# ESP-IDF build files
+/build/
+
+# ESP-IDF generated files
+sdkconfig.old
+sdkconfig.*
+!sdkconfig.defaults
+
+# Python cache
+__pycache__/
+*.pyc
+
+# VS Code
+.vscode/

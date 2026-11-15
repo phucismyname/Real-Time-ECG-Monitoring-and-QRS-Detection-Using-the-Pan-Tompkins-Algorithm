@@ -1,0 +1,2 @@
+# Enable the built-in ESP-IDF HTTP WebSocket server API
+CONFIG_HTTPD_WS_SUPPORT=y

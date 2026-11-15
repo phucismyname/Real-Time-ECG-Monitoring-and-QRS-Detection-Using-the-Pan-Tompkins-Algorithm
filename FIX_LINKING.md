@@ -1,0 +1,1 @@
+Fix linker error: Web assets moved from main/web to components/ecg_wifi/web and EMBED_FILES moved to ecg_wifi/CMakeLists.txt. Symbols use _binary_web_... . Rebuild: idf.py fullclean && idf.py build. WebSocket support must be enabled in menuconfig / sdkconfig. Not hardware or ESP-IDF build tested.

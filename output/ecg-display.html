@@ -1,0 +1,103 @@
+<div id="ecg-preview" class="viz-dotted-background">
+  <div class="ecg-stage">
+    <div class="ecg-caption">ST7789 · 320 × 240 · Nằm ngang</div>
+    <section class="ecg-screen" aria-label="Mẫu màn hình ECG ba kênh, dữ liệu mô phỏng">
+      <header><b>ECG / 3 KÊNH</b><span>DEMO · Wi-Fi AP</span></header>
+      <div class="ecg-summary"><div><span class="ecg-label">NHỊP TIM</span> <strong>--</strong><span class="ecg-label"> bpm</span></div><span class="ecg-status">CHƯA TÍNH BPM</span></div>
+      <div class="ecg-traces">
+        <div class="ecg-lane" data-channel="0"><div><b>I</b><small>CH1</small></div><svg viewBox="0 0 278 44" role="img" aria-label="Dạng sóng chuyển đạo I mô phỏng"><path/></svg></div>
+        <div class="ecg-lane" data-channel="1"><div><b>II</b><small>CH2</small></div><svg viewBox="0 0 278 44" role="img" aria-label="Dạng sóng chuyển đạo II mô phỏng"><path/></svg></div>
+        <div class="ecg-lane" data-channel="2"><div><b>V</b><small>CH3</small></div><svg viewBox="0 0 278 44" role="img" aria-label="Dạng sóng chuyển đạo ngực V mô phỏng"><path/></svg></div>
+      </div>
+      <div class="ecg-scale"><span>SÓNG MINH HỌA</span><span class="ecg-selection">Chọn: I</span></div>
+      <div class="ecg-menu" hidden>
+        <h3>CÀI ĐẶT</h3>
+        <button type="button" data-key="wifi" aria-pressed="true"><span>Wi-Fi / Điểm truy cập</span><b class="wifi-value">BẬT</b></button>
+        <p class="wifi-detail">ESP32S3_ECG · 192.168.4.1</p>
+        <p>ECG trên màn hình hoạt động độc lập.</p>
+      </div>
+      <footer><span>MENU</span><span>↑ LÊN</span><span>↓ XUỐNG</span><span class="ecg-action">OK: XEM</span></footer>
+    </section>
+    <div class="ecg-buttons" aria-label="Bốn nút vật lý mô phỏng"><button type="button" data-key="menu">Menu</button><button type="button" data-key="up">↑ Lên</button><button type="button" data-key="down">↓ Xuống</button><button type="button" data-key="ok">OK</button></div>
+    <div class="ecg-feedback" aria-live="polite">Ba chuyển đạo · Đang chọn I</div>
+  </div>
+</div>
+<style>
+#ecg-preview { padding:24px 0; }
+#ecg-preview .ecg-stage { display:flex; flex-direction:column; align-items:center; gap:16px; font-family:Arial,sans-serif; }
+#ecg-preview .ecg-caption,#ecg-preview .ecg-feedback { color:light-dark(#405064,#b8c4d3); font-size:12px; }
+#ecg-preview .ecg-screen { width:320px; height:240px; max-width:100%; background:#071015; color:#e1edf2; overflow:hidden; box-shadow:0 10px 32px #0003; border-radius:4px; }
+#ecg-preview header { height:26px; padding:0 8px; display:flex; align-items:center; justify-content:space-between; background:#14232c; font-size:11px; }
+#ecg-preview b { font-weight:500; }
+#ecg-preview header span { color:#a8c1cf; }
+#ecg-preview .ecg-summary { height:38px; display:flex; align-items:center; justify-content:space-between; padding:0 8px; }
+#ecg-preview .ecg-label { font-size:10px; color:#9eb2bc; }
+#ecg-preview strong { font-size:28px; font-weight:500; vertical-align:middle; }
+#ecg-preview .ecg-status { font-size:10px; color:#9eb2bc; }
+#ecg-preview .ecg-traces { height:132px; }
+#ecg-preview .ecg-lane { display:flex; height:44px; }
+#ecg-preview .ecg-lane>div { width:42px; flex-shrink:0; display:flex; flex-direction:column; justify-content:center; padding-left:8px; box-sizing:border-box; border-left:2px solid transparent; }
+#ecg-preview .ecg-lane.active>div { border-left-color:#5ef0a2; background:#143128; }
+#ecg-preview .ecg-lane b { font-size:13px; }
+#ecg-preview .ecg-lane small { font-size:9px; color:#92a7b2; }
+#ecg-preview svg { flex:1; min-width:0; height:100%; background-image:linear-gradient(#19303966 1px,transparent 1px),linear-gradient(90deg,#19303966 1px,transparent 1px); background-size:11px 11px; }
+#ecg-preview path { fill:none; stroke:#5ef0a2; stroke-width:1.3; stroke-linejoin:round; }
+#ecg-preview .ecg-scale { height:20px; padding:0 8px; display:flex; align-items:center; justify-content:space-between; color:#91a8b4; font-size:9px; }
+#ecg-preview footer { height:24px; display:flex; align-items:center; justify-content:space-around; background:#14232c; font-size:10px; }
+#ecg-preview .ecg-buttons { display:flex; gap:8px; }
+#ecg-preview button { background:light-dark(#e5ebef,#26343e); color:light-dark(#20313f,#e3edf3); border:1px solid light-dark(#bdcbd4,#4a5d6a); border-radius:8px; min-height:44px; padding:8px 14px; font:500 12px Arial,sans-serif; cursor:pointer; }
+#ecg-preview button:active { transform:translateY(1px); }
+#ecg-preview .ecg-screen.focus .ecg-lane { height:132px; }
+#ecg-preview .ecg-screen.focus .ecg-lane:not(.active) { display:none; }
+#ecg-preview .ecg-screen { position:relative; }
+#ecg-preview .ecg-menu { position:absolute; inset:26px 0 24px; background:#071015; padding:12px; }
+#ecg-preview .ecg-menu h3 { margin:0 0 16px; font-size:13px; font-weight:500; }
+#ecg-preview .ecg-menu button { display:flex; width:100%; align-items:center; justify-content:space-between; background:#143128; color:#e1edf2; border-color:#5ef0a2; padding:10px 8px; }
+#ecg-preview .ecg-menu p { font-size:11px; color:#9eb2bc; margin:14px 0; }
+</style>
+<script>
+(() => {
+ const root=document.getElementById('ecg-preview');
+ const names=['I','II','V'];
+ let selected=0, focused=false, menuOpen=false, wifiEnabled=true;
+ const screen=root.querySelector('.ecg-screen');
+ const lanes=[...root.querySelectorAll('.ecg-lane')];
+ lanes.forEach((lane,index)=>{
+   let d='';
+   for(let x=0;x<=278;x++) {
+     const p=(x%84)/84;
+     const gauss=(c,w,a)=>a*Math.exp(-(((p-c)/w)**2));
+     const v=gauss(.17,.045,2.3)+gauss(.36,.017,-3)+gauss(.4,.018,18)+gauss(.44,.023,-6)+gauss(.68,.085,4.2);
+     const y=26-v*[.75,1,.62][index];
+     d+=(x?'L':'M')+x+','+y.toFixed(2);
+   }
+   lane.querySelector('path').setAttribute('d',d);
+ });
+ function render(){
+   lanes.forEach((lane,i)=>lane.classList.toggle('active',i===selected));
+   screen.classList.toggle('focus',focused);
+   root.querySelector('.ecg-selection').textContent='Chọn: '+names[selected];
+   root.querySelector('.ecg-action').textContent=menuOpen?(wifiEnabled?'OK: TẮT':'OK: BẬT'):(focused?'OK: VỀ':'OK: XEM');
+   root.querySelector('.ecg-menu').hidden=!menuOpen;
+   root.querySelector('header span').textContent='DEMO · Wi-Fi '+(wifiEnabled?'AP':'TẮT');
+   root.querySelector('.wifi-value').textContent=wifiEnabled?'BẬT':'TẮT';
+   root.querySelector('[data-key="wifi"]').setAttribute('aria-pressed',String(wifiEnabled));
+   root.querySelector('.wifi-detail').textContent=wifiEnabled?'ESP32S3_ECG · 192.168.4.1':'Điểm truy cập tắt · Không truyền dữ liệu web';
+   root.querySelector('footer span').textContent=menuOpen?'MENU: VỀ':'MENU';
+   root.querySelector('.ecg-feedback').textContent=menuOpen?'Wi-Fi '+(wifiEnabled?'bật':'tắt')+' · Menu để quay lại':(focused?'Xem riêng '+names[selected]:'Ba chuyển đạo · Đang chọn '+names[selected]);
+ }
+ function restore(s){if(s&&Number.isInteger(s.selected)&&s.selected>=0&&s.selected<3){selected=s.selected;focused=!!s.focused;menuOpen=!!s.menuOpen;wifiEnabled=s.wifiEnabled!==false;}render();}
+ restore(window.openai?.widgetState?.privateContent);
+ window.addEventListener('openai:set_globals',e=>restore(e.detail?.globals?.widgetState?.privateContent));
+ root.querySelectorAll('button').forEach(button=>button.addEventListener('click',()=>{
+   const key=button.dataset.key;
+   if(key==='up'&&!menuOpen)selected=(selected+2)%3;
+   if(key==='down'&&!menuOpen)selected=(selected+1)%3;
+   if(key==='wifi'||(key==='ok'&&menuOpen))wifiEnabled=!wifiEnabled;
+   else if(key==='ok')focused=!focused;
+   if(key==='menu')menuOpen=!menuOpen;
+   render();
+   window.openai?.setWidgetState?.({modelContent:{lead:names[selected],view:focused?'single':'three',wifiEnabled},privateContent:{selected,focused,menuOpen,wifiEnabled}})?.catch(()=>{});
+ }));
+})();
+</script>

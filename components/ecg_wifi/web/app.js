@@ -62,7 +62,7 @@ function addSample(x) {
 function setConnection(status) {
   $('conn').className='connection '+(status==='connected'?'online':'offline');
   $('connText').textContent=status==='connected'?'Đã kết nối':status==='connecting'?'Đang kết nối':'Mất kết nối';
-  if(status!=='connected') $('streamState').textContent='Không có luồng';
+  if(status!=='connected') { $('streamState').textContent='Không có luồng'; $('bpmValue').textContent=$('rrValue').textContent='—'; }
 }
 function connect() {
   setConnection('connecting');
@@ -79,6 +79,8 @@ function connect() {
     // A different sampling rate invalidates DSP state and time axis.
     if(fs!==rate){fs=rate;rawHistory.length=0;filteredHistory.length=0;filterChain=buildFilters(fs);if(recording)stopRecording('Tần số lấy mẫu thay đổi');}
     for(const val of p.samples){const x=Number(val);if(Number.isFinite(x))addSample(x);}
+    $('bpmValue').textContent=Number.isFinite(p.bpm)&&p.bpm>0?String(p.bpm):'—';
+    $('rrValue').textContent=Number.isFinite(p.rr_ms)&&p.rr_ms>0?String(p.rr_ms):'—';
     lastPacketTime=Date.now();
     $('plotEmpty').hidden=rawHistory.length>0;
     $('fsValue').textContent=String(fs);
@@ -161,5 +163,5 @@ $('recordBtn').addEventListener('click',toggleRecording);
 $('exportBtn').addEventListener('click',exportCsv);
 $('clearBtn').addEventListener('click',()=>{if(recording)return;if(confirm('Xóa bản ghi ECG trong bộ nhớ trình duyệt?')){capture=[];capturedIndex=0;captureFs=0;captureStartedAt='';$('recStatus').textContent='IDLE';$('recordLabel').textContent='Chưa ghi dữ liệu';updateMetrics();}});
 window.addEventListener('resize',requestDraw);
-setInterval(()=>{if(lastPacketTime){$('lastPacket').textContent='Gói cuối: '+Math.round((Date.now()-lastPacketTime)/1000)+'s trước';if(Date.now()-lastPacketTime>2500)$('streamState').textContent='Tạm ngừng dữ liệu';}},1000);
+setInterval(()=>{if(lastPacketTime){$('lastPacket').textContent='Gói cuối: '+Math.round((Date.now()-lastPacketTime)/1000)+'s trước';if(Date.now()-lastPacketTime>2500){$('streamState').textContent='Tạm ngừng dữ liệu';$('bpmValue').textContent=$('rrValue').textContent='—';}}},1000);
 updateMetrics();requestDraw();connect();

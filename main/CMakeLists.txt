@@ -1,5 +1,5 @@
 idf_component_register(
     SRCS "main.c"
     INCLUDE_DIRS "."
-    REQUIRES ads1293 ecg_wifi esp_driver_gpio
+    REQUIRES qrs ads1293 ecg_wifi lcd esp_driver_gpio
 )

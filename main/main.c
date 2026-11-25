@@ -11,9 +11,14 @@
 #include "ads1293.h"
 #include "ads1293_regs.h"
 #include "ecg_wifi.h"
+#include "lcd.h"
+#include "qrs.h"
+
 
 #define ECG_FS          200
 #define ECG_BATCH       10
+_Static_assert(ECG_FS == QRS_SAMPLE_RATE, "QRS requires 200 Hz");
+static qrs_t qrs;
 
 // SPI
 #define ECG_MOSI_GPIO   GPIO_NUM_11
@@ -89,12 +94,20 @@ static void ecg_acquisition_task(void *arg)
 
     while (true) {
 
-        if (ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000)) == 0) {
+        uint32_t pending = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000));
+        if (pending == 0) {
+            qrs_reset(&qrs);
+            count = 0;
             ESP_LOGW(TAG,
                 "No DRDY pulses: check GPIO4 and ADS1293");
             continue;
         }
 
+        if (pending > 1) {
+            // ADS1293 has no sample queue here: earlier samples were lost.
+            qrs_reset(&qrs);
+            count = 0;
+        }
         int32_t sample;
 
         esp_err_t err = ads1293_read_ch1(&sample);
@@ -103,9 +116,18 @@ static void ecg_acquisition_task(void *arg)
             ESP_LOGW(TAG,
                 "ADS1293 read failed: %s",
                 esp_err_to_name(err));
+            qrs_reset(&qrs);
+            count = 0;
             continue;
         }
 
+        bool qrs_event = qrs_process(&qrs, (float)sample / 8388608.0f);
+        lcd_submit_sample((float)sample / 8388608.0f, qrs.index - 1,
+                          qrs_event, qrs.last_r, qrs.bpm, qrs.rr_ms, qrs.valid);
+        if (qrs_event) {
+            ESP_LOGI(TAG, "QRS CH1: sample=%llu, BPM=%u, RR=%u ms, valid=%d",
+                     (unsigned long long)qrs.last_r, qrs.bpm, qrs.rr_ms, qrs.valid);
+        }
         batch[count++] = sample;
         sample_count++;
 
@@ -119,7 +141,9 @@ static void ecg_acquisition_task(void *arg)
 
         // Send ECG samples to WebSocket
         if (count == ECG_BATCH) {
-            ecg_wifi_send_samples(batch, count, ECG_FS);
+            ecg_wifi_send_samples(batch, count, ECG_FS,
+                                  qrs.valid ? qrs.bpm : 0,
+                                  qrs.valid ? qrs.rr_ms : 0);
             count = 0;
         }
     }
@@ -132,6 +156,10 @@ static void ecg_acquisition_task(void *arg)
 void app_main(void)
 {
     vTaskDelay(pdMS_TO_TICKS(1000));
+    esp_err_t lcd_err = lcd_init();
+    if (lcd_err != ESP_OK) {
+        ESP_LOGW(TAG, "LCD unavailable: %s", esp_err_to_name(lcd_err));
+    }
     // ADS1293 SPI configuration
     const ads1293_config_t cfg = {
         .mosi = ECG_MOSI_GPIO,

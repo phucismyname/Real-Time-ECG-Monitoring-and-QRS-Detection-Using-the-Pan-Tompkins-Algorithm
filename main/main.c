@@ -1,6 +1,7 @@
 
 #include <stdint.h>
 #include <stdbool.h>
+#include <stdatomic.h>
 
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
@@ -9,16 +10,37 @@
 #include "esp_err.h"
 
 #include "ads1293.h"
+#include "ads1293_units.h"
 #include "ads1293_regs.h"
 #include "ecg_wifi.h"
 #include "lcd.h"
 #include "qrs.h"
+#include "qrs_resample.h"
 
 
 #define ECG_FS          200
 #define ECG_BATCH       10
 _Static_assert(ECG_FS == QRS_SAMPLE_RATE, "QRS requires 200 Hz");
-static qrs_t qrs;
+#define ECG_ACTIVE_CHANNELS ADS1293_CHANNELS
+// Default wiring assumption: CH1=IN2-IN1, CH2=IN3-IN1, CH3=IN3-IN2.
+// RLD remains on IN4. Adjust these routes to match the actual electrodes.
+static const ads1293_routes_t ecg_routes = {
+    .positive = {2, 3, 3},
+    .negative = {1, 1, 2},
+    .common_mode_mask = 0x07, // IN1, IN2, IN3
+    .rld_input = 4,
+};
+_Static_assert(ADS1293_CHANNELS == LCD_CHANNELS, "Channel counts must match");
+static qrs_t qrs[ADS1293_CHANNELS];
+static qrs_resampler_t resampler;
+static unsigned acquisition_rate=ECG_FS, stream_epoch;
+static atomic_bool acquisition_ready=false;
+static void reset_qrs_channels(void)
+{
+    for(unsigned ch=0;ch<ADS1293_CHANNELS;ch++)qrs_reset(&qrs[ch]);
+    qrs_resampler_init(&resampler,acquisition_rate);
+    ++stream_epoch;
+}
 
 // SPI
 #define ECG_MOSI_GPIO   GPIO_NUM_11
@@ -33,6 +55,38 @@ static qrs_t qrs;
 static const char *TAG = "ECG_MAIN";
 static TaskHandle_t s_ecg_task = NULL;
 static volatile uint32_t drdy_count = 0;
+
+// Error registers are read-to-clear: log the captured value immediately.
+static void log_ads1293_diagnostics(void)
+{
+    static const struct { uint8_t address; const char *name; } regs[] = {
+        {ADS1293_REG_REVID, "REVID"},
+        {ADS1293_REG_CONFIG, "CONFIG"},
+        {ADS1293_REG_OSC_CN, "OSC_CN"},
+        {ADS1293_REG_DRDYB_SRC, "DRDYB_SRC"},
+        {ADS1293_REG_MASK_DRDYB, "MASK_DRDYB"},
+        {ADS1293_REG_DATA_STATUS, "DATA_STATUS"},
+        {ADS1293_REG_ERROR_STATUS, "ERROR_STATUS"},
+        {ADS1293_REG_ERROR_LOD, "ERROR_LOD"},
+        {ADS1293_REG_ERROR_RANGE1, "ERROR_RANGE1"},
+        {ADS1293_REG_ERROR_RANGE2, "ERROR_RANGE2"},
+        {ADS1293_REG_ERROR_RANGE3, "ERROR_RANGE3"},
+        {ADS1293_REG_ERROR_SYNC, "ERROR_SYNC"},
+        {ADS1293_REG_ERROR_MISC, "ERROR_MISC"},
+    };
+    ESP_LOGW(TAG, "ADS diagnostic: DRDY=%d ALARMB=%d ISR count=%lu",
+             gpio_get_level(ECG_DRDY_GPIO), gpio_get_level(ECG_ALARM_GPIO),
+             (unsigned long)drdy_count);
+    for (unsigned i = 0; i < sizeof(regs) / sizeof(regs[0]); ++i) {
+        uint8_t value;
+        esp_err_t err = ads1293_read_reg(regs[i].address, &value);
+        if (err == ESP_OK) {
+            ESP_LOGW(TAG, "%s=0x%02X", regs[i].name, value);
+        } else {
+            ESP_LOGW(TAG, "%s read failed: %s", regs[i].name, esp_err_to_name(err));
+        }
+    }
+}
 
 
 static esp_err_t wait_ads1293_ready(void)
@@ -91,59 +145,118 @@ static void ecg_acquisition_task(void *arg)
     int32_t batch[ECG_BATCH];
     size_t count = 0;
     uint32_t sample_count = 0;
+    bool recovery_attempted = false;
+    bool alarm_logged = false;
 
+    while(!atomic_load(&acquisition_ready))vTaskDelay(1);
+    reset_qrs_channels();
+    bool configured=true;
     while (true) {
-
+        unsigned requested=lcd_requested_sample_rate();
+        if(requested){
+            gpio_intr_disable(ECG_DRDY_GPIO);
+            esp_err_t change=ads1293_configure_3ch(&ecg_routes,requested);
+            if(change==ESP_OK){acquisition_rate=requested;configured=true;}
+            else configured=ads1293_configure_3ch(&ecg_routes,acquisition_rate)==ESP_OK;
+            ulTaskNotifyTake(pdTRUE,0); // Discard notifications from the old filter setup.
+            reset_qrs_channels();count=0;sample_count=0;recovery_attempted=false;
+            gpio_intr_enable(ECG_DRDY_GPIO);
+            lcd_report_sample_rate(configured?acquisition_rate:0,change!=ESP_OK);
+            lcd_finish_sample_rate_request();
+            ESP_LOGI(TAG,"Sample rate request %u: %s; active=%u SPS",requested,
+                     esp_err_to_name(change),configured?acquisition_rate:0);
+            continue;
+        }
         uint32_t pending = ulTaskNotifyTake(pdTRUE, pdMS_TO_TICKS(2000));
         if (pending == 0) {
-            qrs_reset(&qrs);
+            reset_qrs_channels();
             count = 0;
             ESP_LOGW(TAG,
                 "No DRDY pulses: check GPIO4 and ADS1293");
+            if (!recovery_attempted) {
+                recovery_attempted = true;
+                log_ads1293_diagnostics();
+                uint8_t rev = 0;
+                esp_err_t err = ads1293_read_reg(ADS1293_REG_REVID, &rev);
+                if (err == ESP_OK && rev == ADS1293_REVID_DEFAULT) {
+                    // Restart once per outage; never fabricate samples by polling.
+                    err = ads1293_configure_3ch(&ecg_routes,acquisition_rate);
+                    configured=err==ESP_OK;
+                    lcd_report_sample_rate(configured?acquisition_rate:0,err!=ESP_OK);
+                    ESP_LOGW(TAG, "ADS1293 restart attempt: %s; waiting for DRDY",
+                             esp_err_to_name(err));
+                } else {
+                    ESP_LOGE(TAG, "ADS1293 unavailable: SPI=%s REVID=0x%02X; check power/SPI wiring",
+                             esp_err_to_name(err), rev);
+                }
+            }
             continue;
         }
 
+        if(!configured)continue;
         if (pending > 1) {
             // ADS1293 has no sample queue here: earlier samples were lost.
-            qrs_reset(&qrs);
+            reset_qrs_channels();
             count = 0;
         }
-        int32_t sample;
+        int32_t channel_samples[ADS1293_CHANNELS];
 
-        esp_err_t err = ads1293_read_ch1(&sample);
+        esp_err_t err = ads1293_read_channels(channel_samples);
 
         if (err != ESP_OK) {
             ESP_LOGW(TAG,
                 "ADS1293 read failed: %s",
                 esp_err_to_name(err));
-            qrs_reset(&qrs);
+            reset_qrs_channels();
             count = 0;
             continue;
         }
-
-        bool qrs_event = qrs_process(&qrs, (float)sample / 8388608.0f);
-        lcd_submit_sample((float)sample / 8388608.0f, qrs.index - 1,
-                          qrs_event, qrs.last_r, qrs.bpm, qrs.rr_ms, qrs.valid);
-        if (qrs_event) {
-            ESP_LOGI(TAG, "QRS CH1: sample=%llu, BPM=%u, RR=%u ms, valid=%d",
-                     (unsigned long long)qrs.last_r, qrs.bpm, qrs.rr_ms, qrs.valid);
+        if (recovery_attempted) {
+            ESP_LOGI(TAG, "DRDY and sample reads resumed");
+            recovery_attempted = false;
         }
+
+        float input[ADS1293_CHANNELS],filtered[ADS1293_CHANNELS];
+        for(unsigned ch=0;ch<ECG_ACTIVE_CHANNELS;ch++)input[ch]=(float)channel_samples[ch]/8388608.0f;
+        if(qrs_resampler_process(&resampler,input,filtered)){
+            lcd_channel_sample_t display[LCD_CHANNELS] = {0};
+            for(unsigned ch=0;ch<ECG_ACTIVE_CHANNELS;ch++) {
+                qrs_t *q=&qrs[ch];
+                bool event=qrs_process(q,filtered[ch]-0.5f);
+                display[ch]=(lcd_channel_sample_t){
+                    .value=filtered[ch], .millivolts=ads1293_code_to_mv(channel_samples[ch]),
+                    .qrs_event=event, .r_index=q->last_r,
+                    .bpm=q->bpm, .rr_ms=q->rr_ms, .valid=q->valid, .enabled=true,
+                };
+            }
+            lcd_submit_samples(display,qrs[0].index-1,stream_epoch);
+        }
+        int32_t sample=channel_samples[0];
         batch[count++] = sample;
         sample_count++;
 
         // Print one sample per 200 samples
-        if (sample_count % ECG_FS == 0) {
+        if (sample_count % acquisition_rate == 0) {
             ESP_LOGI(TAG,
-                "ECG RAW = %ld, ALARM GPIO5 = %d",
-                (long)sample,
+                "ECG mV I=%.3f II=%.3f III=%.3f, ALARM GPIO5=%d",
+                (double)ads1293_code_to_mv(channel_samples[0]),
+                (double)ads1293_code_to_mv(channel_samples[1]),
+                (double)ads1293_code_to_mv(channel_samples[2]),
                 gpio_get_level(ECG_ALARM_GPIO));
+            if (!alarm_logged && gpio_get_level(ECG_ALARM_GPIO) == 0) {
+                alarm_logged = true;
+                log_ads1293_diagnostics();
+                // Diagnostic reads/logging may span sample intervals.
+                reset_qrs_channels();
+                count = 0;
+            }
         }
 
         // Send ECG samples to WebSocket
         if (count == ECG_BATCH) {
-            ecg_wifi_send_samples(batch, count, ECG_FS,
-                                  qrs.valid ? qrs.bpm : 0,
-                                  qrs.valid ? qrs.rr_ms : 0);
+            ecg_wifi_send_samples(batch, count, acquisition_rate,
+                                  qrs[0].valid ? qrs[0].bpm : 0,
+                                  qrs[0].valid ? qrs[0].rr_ms : 0);
             count = 0;
         }
     }
@@ -206,7 +319,8 @@ void app_main(void)
     gpio_config_t alarm_io = {
         .pin_bit_mask = 1ULL << ECG_ALARM_GPIO,
         .mode = GPIO_MODE_INPUT,
-        .pull_up_en = GPIO_PULLUP_DISABLE,
+        // ADS1293 ALARMB is open-drain and active low.
+        .pull_up_en = GPIO_PULLUP_ENABLE,
         .pull_down_en = GPIO_PULLDOWN_DISABLE,
         .intr_type = GPIO_INTR_DISABLE
     };
@@ -239,8 +353,9 @@ void app_main(void)
 
     // Configure ADS1293 for ECG acquisition
     ESP_ERROR_CHECK(
-        ads1293_configure_ch1_200sps()
+        ads1293_configure_3ch_200sps(&ecg_routes)
     );
+    lcd_report_sample_rate(ECG_FS,false);
     uint8_t config = 0;
     uint8_t osc = 0;
     uint8_t drdy_src = 0;
@@ -253,6 +368,8 @@ void app_main(void)
     ESP_LOGI(TAG, "OSC_CN    = 0x%02X", osc);
     ESP_LOGI(TAG, "DRDYB_SRC = 0x%02X", drdy_src);
 
+    atomic_store(&acquisition_ready,true);
+
     // Start WiFi + HTTP + WebSocket
     ecg_wifi_start();
 
@@ -263,5 +380,6 @@ void app_main(void)
         "DRDY GPIO4, ALARM GPIO5");
 
     ESP_LOGI(TAG,
-        "ECG sample rate: %d SPS", ECG_FS);
+        "ECG sample rate: %d SPS per channel, %d channels", ECG_FS, ECG_ACTIVE_CHANNELS);
+    ESP_LOGI(TAG, "Leads: I=IN2-IN1, II=IN3-IN1, III=IN3-IN2; RLD=IN4");
 }

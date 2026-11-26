@@ -229,7 +229,7 @@ static httpd_handle_t start_server(void)
     return h;
 }
 
-static void wifi_start_softap(void)
+static void wifi_prepare_softap(void)
 {
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
@@ -248,7 +248,7 @@ static void wifi_start_softap(void)
 
     ESP_ERROR_CHECK(esp_wifi_set_mode(WIFI_MODE_AP));
     ESP_ERROR_CHECK(esp_wifi_set_config(WIFI_IF_AP, &wifi));
-    ESP_ERROR_CHECK(esp_wifi_start());
+    // Leave the radio stopped until enabled from the LCD menu.
 }
 
 void ecg_wifi_start(void)
@@ -268,11 +268,11 @@ void ecg_wifi_start(void)
     }
     xSemaphoreGive(ws_work_slot);
 
-    wifi_start_softap();
+    wifi_prepare_softap();
     server = start_server();
-    atomic_store(&wifi_enabled, true);
+    atomic_store(&wifi_enabled, false);
     atomic_store(&wifi_ready, true);
 
-    ESP_LOGI(TAG, "AP ready: %s | http://192.168.4.1", AP_SSID);
+    ESP_LOGI(TAG, "Wi-Fi OFF by default; enable %s from the LCD menu", AP_SSID);
     ESP_LOGI(TAG, "WebSocket ready for ADS1293 ECG samples");
 }

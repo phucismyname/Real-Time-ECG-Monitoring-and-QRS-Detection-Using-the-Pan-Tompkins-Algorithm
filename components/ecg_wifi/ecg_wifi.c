@@ -1,7 +1,7 @@
 /*
  * ESP32-S3 ECG SoftAP + HTTP + WebSocket demonstration
  * Target: ESP-IDF v5.5.x, ESP32-S3
- * ECG, BPM, RR and RPM in this firmware are SIMULATED, not medical data.
+ * Streams measured ADS1293 leads I, II, III and per-lead QRS metrics.
  * Web assets are embedded by components/ecg_wifi/CMakeLists.txt.
  */
 
@@ -15,6 +15,7 @@
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
 #include "freertos/semphr.h"
+#include "freertos/queue.h"
 
 #include "esp_err.h"
 #include "esp_event.h"
@@ -32,7 +33,7 @@
 #define BATCH_SAMPLES  10
 #define BATCH_MS       ((BATCH_SAMPLES * 1000) / SAMPLE_RATE)
 #define MAX_CLIENTS    7
-#define JSON_BUF_SIZE  900
+#define JSON_BUF_SIZE 16384
 
 static const char *TAG = "ECG_AP";
 static httpd_handle_t server = NULL;
@@ -168,39 +169,108 @@ static void broadcast_job(void *arg)
     xSemaphoreGive(ws_work_slot);
 }
 
-// ECG is acquired by the ADS1293 FreeRTOS task, not fabricated here.
-// We keep exactly one outgoing packet; if HTTP task is busy, packets are dropped.
-void ecg_wifi_send_samples(const int32_t *samples, size_t count, int sample_rate, unsigned bpm, unsigned rr_ms)
+/* Only the sender task performs Wi-Fi calls, JSON formatting and HTTP work.
+ * A one-item mailbox overwrites stale batches; acquisition never waits for TCP. */
+typedef struct {
+    int32_t samples[BATCH_SAMPLES][3];
+    size_t count;
+    int rate;
+    unsigned bpm[3], rr_ms[3];
+} sample_batch_t;
+static QueueHandle_t pending_batch, pending_display;
+static ws_job_t display_job;
+
+void ecg_wifi_send_display(const ecg_display_t *display)
 {
-    if (!ecg_wifi_is_ready() || !ecg_wifi_is_enabled()) return;
-    if (!samples || count == 0 || count > 10 || !ws_work_slot || !server) return;
+    if(display && pending_display && ecg_wifi_is_enabled())
+        xQueueOverwrite(pending_display, display);
+}
+
+static void send_display(const ecg_display_t *d)
+{
+    if(!server || !ecg_wifi_is_enabled() || xSemaphoreTake(ws_work_slot,0)!=pdTRUE)return;
+    size_t pos=0;
+#define APPEND(...) do { int n=snprintf(display_job.payload+pos,sizeof(display_job.payload)-pos,__VA_ARGS__); if(n<0 || (size_t)n>=sizeof(display_job.payload)-pos)goto drop_display; pos+=(size_t)n; } while(0)
+    APPEND("{\"type\":\"lcd\",\"fs\":%u,\"speed\":%u,\"inverted_mask\":%u,\"scale_mv\":%.6g,\"frozen\":%s,\"filter_on\":%s,\"signal_present\":%s,\"leads\":[",d->rate,d->speed,d->inverted_mask,(double)d->scale_mv,d->frozen?"true":"false",d->filter_on?"true":"false",d->signal_present?"true":"false");
+    for(unsigned ch=0;ch<3;ch++){
+        APPEND("%s{\"enabled\":%s,\"valid\":%s,\"bpm\":%u,\"rr_ms\":%u,\"millivolts\":%.7g,\"samples\":[",ch?",":"",d->channel[ch].enabled?"true":"false",d->channel[ch].valid?"true":"false",d->channel[ch].bpm,d->channel[ch].rr_ms,(double)d->channel[ch].millivolts);
+        for(unsigned i=0;i<d->count && i<ECG_DISPLAY_POINTS;i++)
+            APPEND("%s%.7g",i?",":"",(double)d->channel[ch].samples[i]);
+        APPEND("],\"peaks\":[");
+        for(unsigned i=0;i<d->count && i<ECG_DISPLAY_POINTS;i++)
+            APPEND("%s%d",i?",":"",d->channel[ch].peaks[i]?1:0);
+        APPEND("]}");
+    }
+    APPEND("]}");
+    if(httpd_queue_work(server,broadcast_job,&display_job)==ESP_OK)return;
+drop_display:
+    xSemaphoreGive(ws_work_slot);
+#undef APPEND
+}
+
+void ecg_wifi_send_samples(const int32_t samples[][3], size_t count, int sample_rate,
+                           const unsigned bpm[3], const unsigned rr_ms[3])
+{
+    if (!ecg_wifi_is_ready() || !ecg_wifi_is_enabled() || !pending_batch) return;
+    if (!samples || !bpm || !rr_ms || !count || count > BATCH_SAMPLES) return;
+    sample_batch_t batch = {.count=count, .rate=sample_rate};
+    memcpy(batch.samples, samples, count * sizeof(batch.samples[0]));
+    memcpy(batch.bpm, bpm, sizeof(batch.bpm));
+    memcpy(batch.rr_ms, rr_ms, sizeof(batch.rr_ms));
+    xQueueOverwrite(pending_batch, &batch);
+}
+
+static void send_batch(const sample_batch_t *batch)
+{
+    const int32_t (*samples)[3] = batch->samples;
+    const unsigned *bpm = batch->bpm, *rr_ms = batch->rr_ms;
+    size_t count = batch->count;
+    int sample_rate = batch->rate;
+    if (!ecg_wifi_is_enabled() || !server) return;
     if (xSemaphoreTake(ws_work_slot, 0) != pdTRUE) return;
     wifi_sta_list_t stations = {0};
     if (esp_wifi_ap_get_sta_list(&stations) != ESP_OK || stations.num == 0) {
         xSemaphoreGive(ws_work_slot);
         return;
     }
-    char bpm_json[16] = "null", rr_json[16] = "null";
-    if (bpm && rr_ms) {
-        snprintf(bpm_json, sizeof(bpm_json), "%u", bpm);
-        snprintf(rr_json, sizeof(rr_json), "%u", rr_ms);
+    int pos=snprintf(tx_job.payload,sizeof(tx_job.payload),
+        "{\"type\":\"ecg\",\"simulated\":false,\"fs\":%d,\"unit\":\"mV\",\"leads\":[",sample_rate);
+    if(pos<0||(size_t)pos>=sizeof(tx_job.payload))goto drop;
+    const char *names[]={"I","II","III"};
+    for(unsigned ch=0;ch<3;ch++){
+        char bj[16]="null",rj[16]="null";
+        if(bpm[ch]&&rr_ms[ch]){snprintf(bj,sizeof(bj),"%u",bpm[ch]);snprintf(rj,sizeof(rj),"%u",rr_ms[ch]);}
+        int n=snprintf(tx_job.payload+pos,sizeof(tx_job.payload)-(size_t)pos,
+            "%s{\"name\":\"%s\",\"bpm\":%s,\"rr_ms\":%s,\"samples\":[",ch?",":"",names[ch],bj,rj);
+        if(n<0||(size_t)n>=sizeof(tx_job.payload)-(size_t)pos)goto drop;
+        pos+=n;
+        for(size_t i=0;i<count;i++){
+            // Offset-binary conversion, ADCMAX=0x800000 for 200/400/800 SPS.
+            float mv=((float)samples[i][ch]-4194304.0f)*(4800.0f/(3.5f*8388608.0f));
+            n=snprintf(tx_job.payload+pos,sizeof(tx_job.payload)-(size_t)pos,"%s%.6f",i?",":"",(double)mv);
+            if(n<0||(size_t)n>=sizeof(tx_job.payload)-(size_t)pos)goto drop;
+            pos+=n;
+        }
+        n=snprintf(tx_job.payload+pos,sizeof(tx_job.payload)-(size_t)pos,"]}");
+        if(n<0||(size_t)n>=sizeof(tx_job.payload)-(size_t)pos)goto drop;
+        pos+=n;
     }
-    int pos = snprintf(tx_job.payload, sizeof(tx_job.payload),
-         "{\"type\":\"ecg\",\"simulated\":false,\"fs\":%d,\"bpm\":%s,\"rpm\":null,\"rr_ms\":%s,\"samples\":[",
-         sample_rate, bpm_json, rr_json);
-    if (pos < 0 || (size_t)pos >= sizeof(tx_job.payload)) goto drop;
-    for (size_t i = 0; i < count; i++) {
-        // Normalized raw ADS1293 signed ADC code; NOT calibrated voltage.
-        float value = (float)samples[i] / 8388608.0f;
-        int n = snprintf(tx_job.payload + pos, sizeof(tx_job.payload) - (size_t)pos,
-                         "%s%.6f", i ? "," : "", value);
-        if (n < 0 || (size_t)n >= sizeof(tx_job.payload) - (size_t)pos) goto drop;
-        pos += n;
-    }
-    if (snprintf(tx_job.payload + pos, sizeof(tx_job.payload) - (size_t)pos, "]}") >= (int)(sizeof(tx_job.payload) - (size_t)pos)) goto drop;
+    if(snprintf(tx_job.payload+pos,sizeof(tx_job.payload)-(size_t)pos,"]}")>=(int)(sizeof(tx_job.payload)-(size_t)pos))goto drop;
     if (httpd_queue_work(server, broadcast_job, &tx_job) == ESP_OK) return;
 drop:
     xSemaphoreGive(ws_work_slot);
+}
+
+static void sender_task(void *arg)
+{
+    (void)arg;
+    sample_batch_t batch;
+    static ecg_display_t display;
+    for (;;) {
+        if(xQueueReceive(pending_display,&display,0)==pdTRUE)send_display(&display);
+        if (xQueueReceive(pending_batch, &batch, pdMS_TO_TICKS(20)) == pdTRUE)
+            send_batch(&batch);
+    }
 }
 
 static httpd_handle_t start_server(void)
@@ -271,6 +341,13 @@ void ecg_wifi_start(void)
     wifi_prepare_softap();
     server = start_server();
     atomic_store(&wifi_enabled, false);
+    pending_display = xQueueCreate(1,sizeof(ecg_display_t));
+    pending_batch = xQueueCreate(1, sizeof(sample_batch_t));
+    if (!pending_display || !pending_batch || xTaskCreate(sender_task, "ecg_net", 4096, NULL, 2, NULL) != pdPASS) {
+        ESP_LOGE(TAG, "Cannot create ECG network sender");
+        if (pending_batch) { vQueueDelete(pending_batch); pending_batch = NULL; }
+        return;
+    }
     atomic_store(&wifi_ready, true);
 
     ESP_LOGI(TAG, "Wi-Fi OFF by default; enable %s from the LCD menu", AP_SSID);

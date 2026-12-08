@@ -18,9 +18,9 @@
 // Assumes a native 240x320 module, rotated to landscape.
 #define LCD_WIDTH      320
 #define LCD_HEIGHT     240
-#define LCD_INVERT_COLOR true
-#define LCD_MIRROR_X     true
-#define LCD_MIRROR_Y     false
+#define LCD_INVERT_COLOR false
+#define LCD_MIRROR_X     false
+#define LCD_MIRROR_Y     true
 #define LCD_BACKLIGHT_ON_LEVEL 1
 
 #define BTN_MENU_GPIO  GPIO_NUM_39

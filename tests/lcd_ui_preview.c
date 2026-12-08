@@ -91,5 +91,14 @@ int main(int argc,char **argv)
     snprintf(path,sizeof(path),"%s/tft-selected-ch3.ppm",argv[1]);save(&ui,path);
     ui.signal_present=false;
     snprintf(path,sizeof(path),"%s/tft-no-data.ppm",argv[1]);save(&ui,path);
+    ui.signal_present=true;ui.menu=false;ui.light_theme=true;
+    snprintf(path,sizeof(path),"%s/tft-light.ppm",argv[1]);save(&ui,path);
+    ui.menu=true;
+    for(unsigned item=0;item<UI_MENU_COUNT;item++){
+        ui.menu_selected=item;
+        snprintf(path,sizeof(path),"%s/tft-light-setting-%u.ppm",argv[1],item);save(&ui,path);
+    }
+    ui.color_test=true;
+    snprintf(path,sizeof(path),"%s/tft-colors.ppm",argv[1]);save(&ui,path);
     puts("PASS: strip bounds, monitor, menu, Wi-Fi error, selected channel, zoom, no data");
 }

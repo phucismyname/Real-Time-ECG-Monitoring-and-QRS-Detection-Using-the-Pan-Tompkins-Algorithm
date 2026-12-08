@@ -44,6 +44,15 @@ bool qrs_process(qrs_t *q, float sample)
 {
     if (!isfinite(sample)) { qrs_reset(q); return false; }
     uint64_t n = q->index++;
+    // Start at the input's DC level so startup (and reset) cannot train
+    // the adaptive threshold on a zero-to-baseline filter transient.
+    if (n == 0) {
+        for (unsigned i = 0; i < 6; ++i)
+            q->lp1[i] = q->lp2[i] = sample;
+        for (unsigned i = 0; i < 32; ++i) q->hp[i] = sample;
+        q->sum1 = q->sum2 = 6.0 * sample;
+        q->sumhp = 32.0 * sample;
+    }
     // Normalized original 200 Hz bandpass: two 6-point averages,
     // followed by a delayed sample minus a 32-point average.
     double lp = average(q->lp1, 6, n, sample, &q->sum1);

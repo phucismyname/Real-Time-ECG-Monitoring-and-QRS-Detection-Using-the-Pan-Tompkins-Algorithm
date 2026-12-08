@@ -29,6 +29,30 @@ static void rhythm(unsigned period, float polarity)
     printf("PASS: period=%u, polarity=%.0f, beats=%u\n", period, polarity, beats);
 }
 
+static void small_signal_with_offset(float offset, float polarity)
+{
+    qrs_t q;
+    qrs_reset(&q);
+    // Repeat after reset, as happens after an acquisition discontinuity.
+    for (unsigned run = 0; run < 2; ++run) {
+        unsigned beats = 0;
+        for (unsigned n = 0; n < 2400; ++n) {
+            double t = (int)(n % 200) - 40;
+            float x = offset + polarity * .001f * exp(-t*t/8);
+            if (qrs_process(&q, x)) {
+                ++beats;
+                if (beats > 1) {
+                    assert(q.valid);
+                    assert(abs((int)q.rr_ms - 1000) <= 20);
+                }
+            }
+        }
+        assert(beats == 10);
+        assert(q.valid && abs((int)q.bpm - 60) <= 1);
+        qrs_reset(&q);
+    }
+}
+
 int main(void)
 {
     qrs_t q;
@@ -39,5 +63,9 @@ int main(void)
     rhythm(200, -1);
     rhythm(100, 1);
     rhythm(300, 1);
+    small_signal_with_offset(.2f, 1);
+    small_signal_with_offset(-.2f, 1);
+    small_signal_with_offset(.2f, -1);
+    small_signal_with_offset(-.2f, -1);
     puts("QRS synthetic tests passed");
 }

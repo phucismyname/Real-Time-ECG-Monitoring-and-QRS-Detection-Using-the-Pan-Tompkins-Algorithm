@@ -142,7 +142,7 @@ static void IRAM_ATTR drdy_isr(void *arg)
 // ========================================
 static void ecg_acquisition_task(void *arg)
 {
-    int32_t batch[ECG_BATCH];
+    int32_t batch[ECG_BATCH][3];
     size_t count = 0;
     uint32_t sample_count = 0;
     bool recovery_attempted = false;
@@ -231,8 +231,8 @@ static void ecg_acquisition_task(void *arg)
             }
             lcd_submit_samples(display,qrs[0].index-1,stream_epoch);
         }
-        int32_t sample=channel_samples[0];
-        batch[count++] = sample;
+        for(unsigned ch=0;ch<3;ch++)batch[count][ch]=channel_samples[ch];
+        ++count;
         sample_count++;
 
         // Print one sample per 200 samples
@@ -254,9 +254,12 @@ static void ecg_acquisition_task(void *arg)
 
         // Send ECG samples to WebSocket
         if (count == ECG_BATCH) {
-            ecg_wifi_send_samples(batch, count, acquisition_rate,
-                                  qrs[0].valid ? qrs[0].bpm : 0,
-                                  qrs[0].valid ? qrs[0].rr_ms : 0);
+            unsigned bpm[3],rr_ms[3];
+            for(unsigned ch=0;ch<3;ch++){
+                bpm[ch]=qrs[ch].valid?qrs[ch].bpm:0;
+                rr_ms[ch]=qrs[ch].valid?qrs[ch].rr_ms:0;
+            }
+            ecg_wifi_send_samples(batch,count,acquisition_rate,bpm,rr_ms);
             count = 0;
         }
     }

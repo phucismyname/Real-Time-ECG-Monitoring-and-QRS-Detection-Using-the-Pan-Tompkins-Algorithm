@@ -25,7 +25,7 @@ static SemaphoreHandle_t transfer_done;
 static QueueHandle_t samples;
 static uint16_t *strip;
 static uint16_t *previous_strip;
-static lcd_ui_state_t ui={.brightness=100,.speed=2,.filter_on=true,.inverted_mask=0x03};
+static lcd_ui_state_t ui={.color_invert=LCD_INVERT_COLOR,.brightness=100,.speed=2,.filter_on=true,.inverted_mask=0x03};
 static atomic_uint requested_rate=0,reported_rate=0;
 static atomic_bool reported_error=false;
 static bool reset_display;
@@ -74,7 +74,10 @@ static esp_err_t paint(void)
             if(memcmp(strip,previous_strip,LCD_WIDTH*STRIP_ROWS*sizeof(uint16_t))==0)continue;
         }
         // ST7789 expects RGB565 MSB first; ESP32 memory is little endian.
-        for(unsigned i=0;i<LCD_WIDTH*STRIP_ROWS;i++)strip[i]=(strip[i]<<8)|(strip[i]>>8);
+        for(unsigned i=0;i<LCD_WIDTH*STRIP_ROWS;i++){
+            uint16_t pixel=strip[i];
+            strip[i]=(pixel<<8)|(pixel>>8);
+        }
         esp_err_t err=esp_lcd_panel_draw_bitmap(panel,0,y,LCD_WIDTH,y+STRIP_ROWS,strip);
         if(err!=ESP_OK)return err;
         // Never reuse DMA storage until the transfer has completed.
@@ -97,7 +100,7 @@ static void receive_samples(void)
     // Acquisition and WebSocket transmission continue independently.
     if(ui.frozen){
         sample_t discarded;
-        while(xQueueReceive(samples,&discarded,0)==pdTRUE){}
+        for(unsigned n=0;n<128 && xQueueReceive(samples,&discarded,0)==pdTRUE;n++){}
         return;
     }
     const unsigned decimate=ui.speed==0?8:ui.speed==2?2:4;
@@ -107,7 +110,7 @@ static void receive_samples(void)
         reset_display=false;
     }
     sample_t s;
-    while(xQueueReceive(samples,&s,0)==pdTRUE){
+    for(unsigned n=0;n<128 && xQueueReceive(samples,&s,0)==pdTRUE;n++){
         if(!have_sample||s.index!=last_index+1||s.epoch!=last_epoch){
             ui.count=0;decimation=0;
             for(unsigned ch=0;ch<UI_CHANNELS;ch++){
@@ -167,6 +170,16 @@ static void buttons(void)
         if(down!=raw[i]){raw[i]=down;changed[i]=now;}
         if(down==stable[i]||now-changed[i]<30000)continue;
         stable[i]=down;if(!down)continue;
+        if(ui.color_test){
+            if(i==0){ui.color_test=false;ui.menu=true;}
+            else if(i==3){
+                esp_err_t err=esp_lcd_panel_invert_color(panel,!ui.color_invert);
+                if(err==ESP_OK)ui.color_invert=!ui.color_invert;
+                else ESP_LOGW(TAG,"Color inversion failed: %s",esp_err_to_name(err));
+            }
+            have_painted=false;
+            continue;
+        }
         if(i==0){ui.menu=!ui.menu;ui.wifi_error=false;ui.setting_error=false;}
         else if(i==1){
             if(ui.menu)ui.menu_selected=(ui.menu_selected+UI_MENU_COUNT-1)%UI_MENU_COUNT;
@@ -182,6 +195,8 @@ static void buttons(void)
                 ui.setting_error=true;continue;
             }
             switch(ui.menu_selected){
+            case UI_MENU_THEME:ui.light_theme=!ui.light_theme;break;
+            case UI_MENU_COLOR:ui.color_test=true;ui.menu=false;break;
             case UI_MENU_FREEZE:
                 ui.frozen=!ui.frozen;
                 if(!ui.frozen){
@@ -231,6 +246,25 @@ static void display_task(void *arg)
             ui.requested_rate=atomic_load(&requested_rate);
             ui.rate_error=atomic_load(&reported_error);
             ui.wifi_ready=ecg_wifi_is_ready();ui.wifi_on=ecg_wifi_is_enabled();
+            // Publish the same processed points/settings used by lcd_ui_render.
+            static ecg_display_t display;
+            static int64_t last_publish;
+            if(ui.wifi_on && last_frame-last_publish>=100000){
+                last_publish=last_frame;
+                _Static_assert(UI_POINTS==ECG_DISPLAY_POINTS, "Display point count");
+                display.count=ui.count;display.rate=ui.sample_rate;display.speed=ui.speed;
+                display.inverted_mask=ui.inverted_mask;display.scale_mv=ui.scale_mv;
+                display.frozen=ui.frozen;display.filter_on=ui.filter_on;
+                display.signal_present=ui.signal_present;
+                for(unsigned ch=0;ch<UI_CHANNELS;ch++){
+                    memcpy(display.channel[ch].samples,ui.channel[ch].samples,sizeof(display.channel[ch].samples));
+                    memcpy(display.channel[ch].peaks,ui.channel[ch].peaks,sizeof(display.channel[ch].peaks));
+                    display.channel[ch].millivolts=ui.channel[ch].millivolts;
+                    display.channel[ch].bpm=ui.channel[ch].bpm;display.channel[ch].rr_ms=ui.channel[ch].rr_ms;
+                    display.channel[ch].enabled=ui.channel[ch].enabled;display.channel[ch].valid=ui.channel[ch].valid;
+                }
+                ecg_wifi_send_display(&display);
+            }
             esp_err_t err=paint();
             if(err!=ESP_OK){
                 ESP_LOGE(TAG,"Display stopped: %s",esp_err_to_name(err));
